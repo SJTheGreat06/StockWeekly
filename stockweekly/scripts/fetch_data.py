@@ -315,6 +315,14 @@ EXCEL_NUM_COLS = len(EXCEL_HEADERS)  # 14 (A..N)
 # Column widths tuned from real data (longest symbol=10, longest CA Purpose=75)
 EXCEL_COL_WIDTHS = [12, 12, 11, 11, 12, 11, 11, 11, 11, 13, 14, 11, 13, 45]
 
+# Fonts — trader/analyst aesthetic:
+# - Data cells use Consolas (monospace) so numbers align perfectly in columns,
+#   matching the Bloomberg/terminal look. Falls back to system monospace on
+#   Linux/LibreOffice if Consolas isn't installed.
+# - Headers/title keep Calibri (clean sans-serif) for visual contrast.
+DATA_FONT = 'Consolas'
+HEADER_FONT = 'Calibri'
+
 
 def style_worksheet(ws, week_start: datetime):
     """Apply all styling: title banner, header, section headers, zebra striping,
@@ -330,8 +338,8 @@ def style_worksheet(ws, week_start: datetime):
     zebra_fill   = PatternFill(start_color='F8F9FA', end_color='F8F9FA', fill_type='solid')
     white_fill   = PatternFill(fill_type=None)
 
-    header_font  = Font(bold=True, color='FFFFFF', size=11, name='Calibri')
-    title_font   = Font(bold=True, color='FFFFFF', size=16, name='Calibri')
+    header_font  = Font(bold=True, color='FFFFFF', size=11, name=HEADER_FONT)
+    title_font   = Font(bold=True, color='FFFFFF', size=16, name=HEADER_FONT)
     border = Border(
         left=Side(style='thin', color='D0D0D0'),
         right=Side(style='thin', color='D0D0D0'),
@@ -382,7 +390,7 @@ def style_worksheet(ws, week_start: datetime):
                 cell.alignment = Alignment(horizontal='center', vertical='center')
                 cell.font = Font(bold=True, size=11,
                                  color='1B7A1B' if is_gainer else 'CC3333',
-                                 name='Calibri')
+                                 name=HEADER_FONT)
             ws.row_dimensions[row[0].row].height = 22
             continue
 
@@ -405,7 +413,7 @@ def style_worksheet(ws, week_start: datetime):
         for i, cell in enumerate(row):
             cell.fill = row_fill
             cell.border = border
-            cell.font = Font(name='Calibri', size=10)
+            cell.font = Font(name=DATA_FONT, size=10)
 
             # CA Purpose (last col) — wrap text, left-align
             if i == 13:
@@ -422,10 +430,10 @@ def style_worksheet(ws, week_start: datetime):
                 cell.number_format = '#,##0.00'
             elif i == 4:  # Change (₹)
                 cell.number_format = '+#,##0.00;-#,##0.00'
-                cell.font = Font(name='Calibri', size=10, color=sign_color, bold=True)
+                cell.font = Font(name=DATA_FONT, size=10, color=sign_color, bold=True)
             elif i == 5:  # Change (%)
                 cell.number_format = '+0.00"%";-0.00"%"'
-                cell.font = Font(name='Calibri', size=10, color=sign_color, bold=True)
+                cell.font = Font(name=DATA_FONT, size=10, color=sign_color, bold=True)
             elif i == 9:  # Turnover (₹ Cr) — Indian grouping
                 cell.number_format = '#,##,##0.00'
             elif i == 10:  # Volume — Indian grouping
