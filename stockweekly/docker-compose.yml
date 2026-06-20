@@ -1,0 +1,26 @@
+services:
+  stockweekly:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: stockweekly
+    volumes:
+      - ./reports:/app/reports
+      - ./bse.env:/app/bse.env:ro
+    env_file:
+      - ./bse.env
+    restart: "no"
+
+  stockweekly-sender:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: stockweekly-sender
+    volumes:
+      - ./reports:/app/reports
+      - ./bse.env:/app/bse.env:ro
+    env_file:
+      - ./bse.env
+    restart: "no"
+    profiles:
+      - sender

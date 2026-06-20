@@ -1,0 +1,17 @@
+# NSE tools
+nsetools>=1.0.0
+
+# Excel handling
+openpyxl>=1.1.0
+
+# Environment variables
+python-dotenv>=1.0.0
+
+# Telegram bot
+python-telegram-bot>=20.0
+
+# Async HTTP (required by telegram bot)
+aiohttp>=3.9.0
+
+# Database (built into Python, no install needed)
+# SQLite for historical data storage

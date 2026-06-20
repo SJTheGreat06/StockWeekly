@@ -1,0 +1,20 @@
+# Secrets — NEVER commit
+bse.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+
+# Runtime data (regenerated; do not version)
+stockweekly.db
+*.db
+**/reports/*.xlsx
+**/reports/last_send_failed.sentinel
+
+# Tooling metadata
+.commandcode/
