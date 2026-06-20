@@ -11,6 +11,7 @@ Business Tiers:
 
 import os
 import sys
+import time
 import logging
 import sqlite3
 from datetime import datetime, timedelta
@@ -37,6 +38,12 @@ DB_PATH = Path(__file__).parent.parent / 'stockweekly.db'
 # How many stocks to save to DB (not just display in Excel)
 DB_STOCKS_PER_TYPE = 20  # Save top 20 gainers + top 20 losers = 40/day per index
 EXCEL_STOCKS_PER_TYPE = 5  # Excel shows top 5 for free tier
+
+# NSE fetch retry: 3 attempts at 5s / 15s / 30s.
+# NSE actively rate-limits scrapers and nsetools is lightly maintained;
+# without retry, a single flaky response loses a whole day for an index
+# (this has caused missing NIFTY 50 / NIFTY BANK days in production).
+NSE_RETRY_DELAYS = [5, 15, 30]
 
 # nsetools get_top_gainers() ONLY works for these indices - API limitation
 # We tested all 139 indices, only these return data
@@ -84,11 +91,20 @@ def init_database():
                 ca_purpose TEXT,
                 delivery_percent REAL,
                 trade_count INTEGER,
-                market_cap TEXT
+                market_cap TEXT,
+                close_source TEXT
             )
         ''')
-    except:
-        pass
+    except sqlite3.OperationalError as e:
+        logger.error(f"Error creating table: {e}")
+    
+    # Migration: add close_source column to pre-existing databases (idempotent).
+    # The column was added in the hardening pass; older DBs lack it.
+    try:
+        cursor.execute('ALTER TABLE daily_data ADD COLUMN close_source TEXT')
+        logger.info("Added close_source column to daily_data")
+    except sqlite3.OperationalError:
+        pass  # Column already exists
     
     # Create indexes if not exists (don't fail if already there)
     try:
@@ -97,8 +113,16 @@ def init_database():
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_index_name ON daily_data(index_name)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_stock_type ON daily_data(stock_type)')
         cursor.execute('CREATE INDEX IF NOT EXISTS idx_symbol_date ON daily_data(symbol, fetched_date)')
-    except:
-        pass
+        # Unique index enables upsert (ON CONFLICT) and prevents duplicate rows
+        # on re-runs (e.g. FORCE_DATE or manual retries). Safe to add: verified
+        # no duplicate (fetched_date, index_name, stock_type, rank, symbol) tuples
+        # exist in the production DB as of 2026-06-20.
+        cursor.execute('''
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_daily
+            ON daily_data(fetched_date, index_name, stock_type, rank, symbol)
+        ''')
+    except sqlite3.OperationalError as e:
+        logger.error(f"Error creating indexes: {e}")
     
     conn.commit()
     conn.close()
@@ -118,14 +142,39 @@ def save_to_database(gainers: list[dict], losers: list[dict], date: str, index_n
             change_rs = round(ltp - prev_close, 2) if prev_close else 0
             
             try:
+                # Upsert: on conflict over (fetched_date, index_name, stock_type, rank, symbol)
+                # update the row instead of silently skipping. This makes re-runs
+                # (FORCE_DATE, manual retries) safe and idempotent — no duplicate rows.
                 cursor.execute('''
-                    INSERT OR IGNORE INTO daily_data 
+                    INSERT INTO daily_data 
                     (fetched_date, fetched_time, index_name, stock_type, rank, symbol,
                      series, open_price, high_price, low_price, close_price, prev_close,
                      ltp, change_rs, change_pct, volume, value_cr,
                      week_52_high, week_52_low, ca_ex_date, ca_ex_prev, ca_purpose,
-                     delivery_percent, trade_count, market_cap)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     delivery_percent, trade_count, market_cap, close_source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(fetched_date, index_name, stock_type, rank, symbol) DO UPDATE SET
+                     fetched_time = excluded.fetched_time,
+                     series = excluded.series,
+                     open_price = excluded.open_price,
+                     high_price = excluded.high_price,
+                     low_price = excluded.low_price,
+                     close_price = excluded.close_price,
+                     prev_close = excluded.prev_close,
+                     ltp = excluded.ltp,
+                     change_rs = excluded.change_rs,
+                     change_pct = excluded.change_pct,
+                     volume = excluded.volume,
+                     value_cr = excluded.value_cr,
+                     week_52_high = excluded.week_52_high,
+                     week_52_low = excluded.week_52_low,
+                     ca_ex_date = excluded.ca_ex_date,
+                     ca_ex_prev = excluded.ca_ex_prev,
+                     ca_purpose = excluded.ca_purpose,
+                     delivery_percent = excluded.delivery_percent,
+                     trade_count = excluded.trade_count,
+                     market_cap = excluded.market_cap,
+                     close_source = excluded.close_source
                 ''', (
                     date, fetched_time, index_name, stock_type, rank,
                     stock.get('symbol', ''),
@@ -133,7 +182,7 @@ def save_to_database(gainers: list[dict], losers: list[dict], date: str, index_n
                     float(stock.get('open_price', 0) or 0),
                     float(stock.get('high_price', 0) or 0),
                     float(stock.get('low_price', 0) or 0),
-                    ltp,  # Using LTP as close for now
+                    ltp,  # Using LTP as close for now (tagged via close_source below)
                     prev_close,
                     ltp,
                     change_rs,
@@ -147,7 +196,8 @@ def save_to_database(gainers: list[dict], losers: list[dict], date: str, index_n
                     stock.get('ca_purpose', ''),
                     float(stock.get('delivery', 0) or 0),
                     int(stock.get('no_of_trades', 0) or 0),
-                    stock.get('market_cap', '')
+                    stock.get('market_cap', ''),
+                    'LTP_15:50',  # close_price is the 3:50 PM LTP, not the official close
                 ))
             except Exception as e:
                 logger.warning(f"Error saving {stock_type} {stock.get('symbol')}: {e}")
@@ -172,21 +222,44 @@ def get_excel_path(week_start: datetime) -> Path:
     return REPORTS_DIR / filename
 
 
+def fetch_with_retry(nse: Nse, method_name: str, index_name: str) -> list[dict]:
+    """Call nse.get_top_gainers / get_top_losers with retry/backoff.
+    Returns an empty list if all attempts fail (caller treats as 'no data')."""
+    method = getattr(nse, method_name)
+    last_err: Exception | None = None
+    for attempt, delay in enumerate([0] + NSE_RETRY_DELAYS, 1):
+        if delay:
+            logger.info(f"[{index_name}] {method_name}: retry {attempt} after {delay}s...")
+            time.sleep(delay)
+        try:
+            result = method(index=index_name)
+            if result:
+                return result
+            # Empty result is not necessarily an error, but try once more before giving up
+            logger.info(f"[{index_name}] {method_name}: empty result on attempt {attempt}")
+        except Exception as e:
+            last_err = e
+            logger.warning(f"[{index_name}] {method_name}: attempt {attempt} failed: {type(e).__name__}: {e}")
+    if last_err:
+        logger.error(f"[{index_name}] {method_name}: all attempts failed (last error: {last_err})")
+    return []
+
+
 def fetch_index_data(index_name: str = 'NIFTY') -> tuple[list[dict], list[dict]]:
     logger.info(f"Fetching {index_name} data from NSE...")
     
-    gainers = []
-    losers = []
+    gainers: list[dict] = []
+    losers: list[dict] = []
     
     try:
         nse = Nse()
         
         logger.info(f"Fetching {index_name} top gainers...")
-        gainers = nse.get_top_gainers(index=index_name)
+        gainers = fetch_with_retry(nse, 'get_top_gainers', index_name)
         logger.info(f"Fetched {len(gainers)} gainers")
         
         logger.info(f"Fetching {index_name} top losers...")
-        losers = nse.get_top_losers(index=index_name)
+        losers = fetch_with_retry(nse, 'get_top_losers', index_name)
         logger.info(f"Fetched {len(losers)} losers")
         
         # Show top 5 for logging
