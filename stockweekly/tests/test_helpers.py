@@ -61,13 +61,48 @@ def test_clean_stock_data_basic():
     out = fetch_data.clean_stock_data(stock, '2026-06-17')
     assert out['Date'] == '2026-06-17'
     assert out['Symbol'] == 'RELIANCE'
-    assert out['Open'] == 100.50
     assert out['LTP'] == 101.20
+    assert out['Prev Price'] == 100.00
     assert out['Change (₹)'] == 1.20
     assert out['Change (%)'] == 1.20
+    assert out['Open'] == 100.50
+    assert out['High'] == 102.00
+    assert out['Low'] == 99.00
     assert out['Volume'] == 100000
     assert out['Delivery %'] == 45.5
     assert out['CA Ex Date'] == '2026-06-18'
+    assert out['CA Purpose'] == 'Dividend'
+    # Turnover: 5000 Lakhs → 50.00 Crores
+    assert out['Turnover (₹ Cr)'] == 50.00
+
+
+def test_clean_stock_data_dropped_columns():
+    """Series and Market Type must be dropped in the new layout."""
+    import fetch_data
+    out = fetch_data.clean_stock_data({'symbol': 'X'}, '2026-06-17')
+    assert 'Series' not in out
+    assert 'Market Type' not in out
+    assert 'Turnover (₹ L)' not in out
+    assert 'Turnover (₹ Cr)' in out
+
+
+def test_clean_stock_data_column_order():
+    """Keys must be in the high-value-first order."""
+    import fetch_data
+    out = fetch_data.clean_stock_data({'symbol': 'X'}, '2026-06-17')
+    keys = list(out.keys())
+    assert keys == [
+        'Date', 'Symbol', 'LTP', 'Prev Price', 'Change (₹)', 'Change (%)',
+        'Open', 'High', 'Low', 'Turnover (₹ Cr)', 'Volume', 'Delivery %',
+        'CA Ex Date', 'CA Purpose',
+    ]
+
+
+def test_clean_stock_data_turnover_conversion():
+    """Turnover in Lakhes → Crores (divide by 100)."""
+    import fetch_data
+    out = fetch_data.clean_stock_data({'turnover': '32982.62'}, '2026-06-17')
+    assert out['Turnover (₹ Cr)'] == 329.83
 
 
 def test_clean_stock_data_missing_keys():
@@ -196,6 +231,77 @@ def test_save_different_indices_same_date_separate_rows(fresh_db):
     ).fetchone()[0]
     conn.close()
     assert count == 2
+
+
+# ---- Excel generation tests -------------------------------------------------
+
+def test_update_weekly_excel_regenerates(monkeypatch, tmp_path):
+    """Regenerate-from-DB: seed 2 days of NIFTY 50, call update_weekly_excel,
+    load the xlsx, assert structure (14 cols, title row, headers, freeze, zoom)."""
+    import sqlite3
+    import fetch_data
+    import openpyxl
+
+    db_path = tmp_path / 'test.db'
+    monkeypatch.setattr(fetch_data, 'DB_PATH', db_path)
+    monkeypatch.setattr(fetch_data, 'REPORTS_DIR', tmp_path)
+    fetch_data.init_database()
+
+    # Seed 2 days of NIFTY 50 data (Mon Jun 15, Tue Jun 16 2026)
+    gainers = [_sample_stock('RELIANCE', ltp=101.20)]
+    losers = [_sample_stock('TCS', ltp=3500.00, prev=3600.00)]
+    fetch_data.save_to_database(gainers, losers, '2026-06-15', 'NIFTY 50')
+    fetch_data.save_to_database(gainers, losers, '2026-06-16', 'NIFTY 50')
+
+    # Regenerate Excel for the week containing Jun 17 (Mon Jun 15 - Fri Jun 19)
+    result = fetch_data.update_weekly_excel('2026-06-17')
+    assert result is not None
+    assert result.exists()
+
+    wb = openpyxl.load_workbook(result)
+    ws = wb.active
+
+    # 14 columns (A..N), no Series / Market Type
+    assert ws.max_column == 14
+    headers = [ws.cell(2, c).value for c in range(1, 15)]
+    assert 'Series' not in headers
+    assert 'Market Type' not in headers
+    assert headers == fetch_data.EXCEL_HEADERS
+
+    # Title banner in row 1 (merged A1:N1)
+    title = ws.cell(1, 1).value
+    assert title is not None
+    assert 'StockWeekly' in title
+    assert 'NIFTY 50' in title
+
+    # Freeze panes = C3 (rows 1-2 + cols A-B frozen)
+    assert ws.freeze_panes == 'C3'
+
+    # Zoom = 110
+    assert ws.sheet_view.zoomScale == 110
+
+    # At least 2 day-sections (▲ gainers + ▼ losers per day = 4 section headers)
+    section_count = sum(
+        1 for r in range(3, ws.max_row + 1)
+        if str(ws.cell(r, 1).value or '').startswith(('▲', '▼'))
+    )
+    assert section_count == 4  # 2 days × (gainers + losers)
+
+    # Print setup
+    assert ws.page_setup.orientation == 'landscape'
+    assert ws.print_title_rows == '$1:$2'  # openpyxl uses absolute ref format
+
+
+def test_update_weekly_excel_no_data(monkeypatch, tmp_path):
+    """If no NIFTY 50 data in DB for the week, returns None and creates no file."""
+    import fetch_data
+    db_path = tmp_path / 'test.db'
+    monkeypatch.setattr(fetch_data, 'DB_PATH', db_path)
+    monkeypatch.setattr(fetch_data, 'REPORTS_DIR', tmp_path)
+    fetch_data.init_database()
+
+    result = fetch_data.update_weekly_excel('2026-06-17')
+    assert result is None
 
 
 # ---- send_report sentinel tests ---------------------------------------------

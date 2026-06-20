@@ -20,6 +20,8 @@ from zoneinfo import ZoneInfo
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.formatting.rule import DataBarRule
+from openpyxl.utils import get_column_letter
 
 from dotenv import load_dotenv
 from nsetools import Nse
@@ -276,158 +278,293 @@ def fetch_index_data(index_name: str = 'NIFTY') -> tuple[list[dict], list[dict]]
 
 
 def clean_stock_data(stock: dict, date: str) -> dict:
+    """Map a raw nsetools stock dict to the Excel row dict (14 columns, high-value first).
+    Series and Market Type dropped (zero information). Turnover converted from Lakhs to Crores.
+    """
     ltp = float(stock.get('ltp', 0) or 0)
     prev_price = float(stock.get('prev_price', 0) or 0)
     change_rs = round(ltp - prev_price, 2) if prev_price else 0
-    
+    turnover_l = float(stock.get('turnover', 0) or 0)
+
     return {
         'Date': date,
         'Symbol': stock.get('symbol', ''),
-        'Series': stock.get('series', ''),
-        'Open': float(stock.get('open_price', 0) or 0),
-        'High': float(stock.get('high_price', 0) or 0),
-        'Low': float(stock.get('low_price', 0) or 0),
         'LTP': ltp,
         'Prev Price': prev_price,
         'Change (₹)': change_rs,
         'Change (%)': float(stock.get('perChange', 0) or 0),
-        'Turnover (₹ L)': float(stock.get('turnover', 0) or 0),
+        'Open': float(stock.get('open_price', 0) or 0),
+        'High': float(stock.get('high_price', 0) or 0),
+        'Low': float(stock.get('low_price', 0) or 0),
+        'Turnover (₹ Cr)': round(turnover_l / 100.0, 2),
         'Volume': int(stock.get('trade_quantity', 0) or 0),
         'Delivery %': float(stock.get('delivery', 0) or 0),
-        'Market Type': stock.get('market_type', ''),
         'CA Ex Date': stock.get('ca_ex_dt', ''),
         'CA Purpose': stock.get('ca_purpose', ''),
     }
 
 
-def style_worksheet(ws):
-    header_fill = PatternFill(start_color='1F4E79', end_color='1F4E79', fill_type='solid')
-    header_font = Font(bold=True, color='FFFFFF', size=11, name='Calibri')
-    section_fill = PatternFill(start_color='F2F2F2', end_color='F2F2F2', fill_type='solid')
-    gainer_fill = PatternFill(start_color='E8F5E9', end_color='E8F5E9', fill_type='solid')
-    loser_fill = PatternFill(start_color='FFEBEE', end_color='FFEBEE', fill_type='solid')
-    no_change_fill = PatternFill(start_color='FFF9C4', end_color='FFF9C4', fill_type='solid')
+# Excel column layout (14 columns, A–N). Index = 0-based position in a data row.
+EXCEL_HEADERS = [
+    'Date', 'Symbol', 'LTP', 'Prev Price', 'Change (₹)', 'Change (%)',
+    'Open', 'High', 'Low', 'Turnover (₹ Cr)', 'Volume', 'Delivery %',
+    'CA Ex Date', 'CA Purpose',
+]
+EXCEL_NUM_COLS = len(EXCEL_HEADERS)  # 14 (A..N)
 
+# Column widths tuned from real data (longest symbol=10, longest CA Purpose=75)
+EXCEL_COL_WIDTHS = [12, 12, 11, 11, 12, 11, 11, 11, 11, 13, 14, 11, 13, 45]
+
+
+def style_worksheet(ws, week_start: datetime):
+    """Apply all styling: title banner, header, section headers, zebra striping,
+    data bars, number formats, freeze panes, zoom, print setup."""
+    num_cols = EXCEL_NUM_COLS
+    last_col_letter = get_column_letter(num_cols)  # 'N'
+    max_row = ws.max_row
+
+    # --- palette ---
+    title_fill   = PatternFill(start_color='1F4E79', end_color='1F4E79', fill_type='solid')
+    header_fill  = PatternFill(start_color='1F4E79', end_color='1F4E79', fill_type='solid')
+    section_fill = PatternFill(start_color='F2F2F2', end_color='F2F2F2', fill_type='solid')
+    zebra_fill   = PatternFill(start_color='F8F9FA', end_color='F8F9FA', fill_type='solid')
+    white_fill   = PatternFill(fill_type=None)
+
+    header_font  = Font(bold=True, color='FFFFFF', size=11, name='Calibri')
+    title_font   = Font(bold=True, color='FFFFFF', size=16, name='Calibri')
     border = Border(
         left=Side(style='thin', color='D0D0D0'),
         right=Side(style='thin', color='D0D0D0'),
         top=Side(style='thin', color='D0D0D0'),
-        bottom=Side(style='thin', color='D0D0D0')
+        bottom=Side(style='thin', color='D0D0D0'),
     )
 
+    # --- column widths ---
+    for i, w in enumerate(EXCEL_COL_WIDTHS, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    # --- row 1: title banner (merged A1:N1) ---
+    week_end = week_start + timedelta(days=4)
+    title_text = f"StockWeekly — NIFTY 50 — {week_start.strftime('%d %b')} to {week_end.strftime('%d %b %Y')}"
+    ws.cell(row=1, column=1, value=title_text)
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
     for cell in ws[1]:
+        cell.fill = title_fill
+        cell.font = title_font
+        cell.alignment = Alignment(horizontal='center', vertical='center')
+    ws.row_dimensions[1].height = 36
+
+    # --- row 2: headers ---
+    for col_idx, header in enumerate(EXCEL_HEADERS, 1):
+        cell = ws.cell(row=2, column=col_idx, value=header)
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
         cell.border = border
+    ws.row_dimensions[2].height = 28
 
-    for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
-        first = str(row[0].value or '')
+    # --- data rows + section headers (row 3+) ---
+    zebra_on = False
+    prev_date = None
 
-        if first.startswith('▲') or first.startswith('▼'):
-            is_gainer = first.startswith('▲')
+    for row in ws.iter_rows(min_row=3, max_row=max_row, max_col=num_cols):
+        first_val = str(row[0].value or '')
+
+        # Section header row (▲ / ▼)
+        if first_val.startswith('▲') or first_val.startswith('▼'):
+            is_gainer = first_val.startswith('▲')
+            # Merge across all columns
+            ws.merge_cells(start_row=row[0].row, start_column=1,
+                           end_row=row[0].row, end_column=num_cols)
             for cell in row:
                 cell.fill = section_fill
                 cell.border = border
                 cell.alignment = Alignment(horizontal='center', vertical='center')
-                cell.font = Font(bold=True, size=11, color='1B7A1B' if is_gainer else 'CC3333', name='Calibri')
+                cell.font = Font(bold=True, size=11,
+                                 color='1B7A1B' if is_gainer else 'CC3333',
+                                 name='Calibri')
+            ws.row_dimensions[row[0].row].height = 22
             continue
 
-        change_pct = row[9].value if len(row) > 9 and isinstance(row[9].value, (int, float)) else None
+        # Data row — zebra striping by day (flip when Date changes)
+        current_date = row[0].value
+        if current_date != prev_date:
+            zebra_on = not zebra_on
+            prev_date = current_date
+        row_fill = zebra_fill if zebra_on else white_fill
 
-        if change_pct is not None:
-            if change_pct > 0:
-                fill = gainer_fill
-                c = '1B7A1B'
-            elif change_pct < 0:
-                fill = loser_fill
-                c = 'CC3333'
-            else:
-                fill = no_change_fill
-                c = '666666'
+        # Determine sign color for Change cells
+        change_pct = row[5].value if len(row) > 5 and isinstance(row[5].value, (int, float)) else 0
+        if change_pct > 0:
+            sign_color = '1B7A1B'
+        elif change_pct < 0:
+            sign_color = 'CC3333'
         else:
-            fill = PatternFill()
-            c = '000000'
+            sign_color = '666666'
 
         for i, cell in enumerate(row):
-            cell.fill = fill
+            cell.fill = row_fill
             cell.border = border
-            cell.alignment = Alignment(horizontal='center', vertical='center')
             cell.font = Font(name='Calibri', size=10)
+
+            # CA Purpose (last col) — wrap text, left-align
+            if i == 13:
+                cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+                continue
+
+            cell.alignment = Alignment(horizontal='center', vertical='center')
 
             if cell.value is None:
                 continue
 
-            if i in (3, 4, 5, 6, 7):
+            # Number formats by column index
+            if i in (2, 3, 6, 7, 8):  # LTP, Prev Price, Open, High, Low
                 cell.number_format = '#,##0.00'
-            elif i == 8:
+            elif i == 4:  # Change (₹)
                 cell.number_format = '+#,##0.00;-#,##0.00'
-                cell.font = Font(name='Calibri', size=10, color=c, bold=True)
-            elif i == 9:
+                cell.font = Font(name='Calibri', size=10, color=sign_color, bold=True)
+            elif i == 5:  # Change (%)
+                cell.number_format = '+0.00"%";-0.00"%"'
+                cell.font = Font(name='Calibri', size=10, color=sign_color, bold=True)
+            elif i == 9:  # Turnover (₹ Cr) — Indian grouping
+                cell.number_format = '#,##,##0.00'
+            elif i == 10:  # Volume — Indian grouping
+                cell.number_format = '#,##,##0'
+            elif i == 11:  # Delivery %
                 cell.number_format = '0.00"%"'
-                cell.font = Font(name='Calibri', size=10, color=c, bold=True)
-            elif i == 10:
-                cell.number_format = '#,##0.00'
-            elif i == 11:
-                cell.number_format = '#,##0'
-            elif i == 12:
-                cell.number_format = '0.00"%"'
 
-    col_widths = {'A': 14, 'B': 10, 'C': 7, 'D': 11, 'E': 11, 'F': 11, 'G': 11, 'H': 12, 'I': 13, 'J': 11, 'K': 14, 'L': 13, 'M': 11, 'N': 10, 'O': 13, 'P': 28}
-    for col, w in col_widths.items():
-        ws.column_dimensions[col].width = w
+        # Data row height: leave unset for auto-fit (Excel grows for wrapped CA Purpose)
+
+    # --- data bars on Change (%) column (F), data rows only ---
+    # Build a range string covering all data rows in column F (index 6 = 'F').
+    # Section header rows have merged cells (F is None) so data bars skip them.
+    change_pct_col = get_column_letter(6)  # 'F'
+    data_bar_range = f"{change_pct_col}3:{change_pct_col}{max_row}"
+    data_bar = DataBarRule(
+        start_type='min', end_type='max',
+        color='63C384', showValue=True,
+    )
+    ws.conditional_formatting.add(data_bar_range, data_bar)
+
+    # --- view settings ---
+    ws.freeze_panes = 'C3'        # keep title + headers (rows 1-2) and Date + Symbol (cols A-B) visible
+    ws.sheet_view.zoomScale = 110  # comfortable default; fixes "compact by default"
+
+    # --- print setup ---
+    ws.page_setup.orientation = 'landscape'
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = '1:2'   # repeat title + header on every printed page
+    ws.print_area = f'A1:{last_col_letter}{max_row}'
 
 
-def update_weekly_excel(gainers: list[dict], losers: list[dict], date: str) -> Path:
-    fetch_date = datetime.strptime(date, '%Y-%m-%d')
+def update_weekly_excel(date_str: str) -> Path | None:
+    """Regenerate the weekly Excel file from the DB (NIFTY 50 only, free tier).
+    Reads all trading days in the week containing date_str, rebuilds the file fresh."""
+    fetch_date = datetime.strptime(date_str, '%Y-%m-%d')
     week_start, week_end = get_week_range(fetch_date)
     excel_path = get_excel_path(week_start)
 
-    logger.info(f"Updating Excel file: {excel_path}")
+    logger.info(f"Regenerating Excel file from DB: {excel_path}")
 
+    # Query the week's NIFTY 50 data from the DB
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    rows = cursor.execute('''
+        SELECT fetched_date, stock_type, symbol, ltp, prev_close, change_rs, change_pct,
+               open_price, high_price, low_price, value_cr, volume, delivery_percent,
+               ca_ex_date, ca_purpose
+        FROM daily_data
+        WHERE index_name = 'NIFTY 50'
+          AND fetched_date BETWEEN ? AND ?
+          AND rank <= ?
+        ORDER BY fetched_date, stock_type, rank
+    ''', (
+        week_start.strftime('%Y-%m-%d'),
+        week_end.strftime('%Y-%m-%d'),
+        EXCEL_STOCKS_PER_TYPE,
+    )).fetchall()
+    conn.close()
+
+    if not rows:
+        logger.warning("No NIFTY 50 data in DB for this week, skipping Excel generation")
+        return None
+
+    # Group rows by date → {GAINER: [...], LOSER: [...]}
+    from collections import defaultdict
+    by_date: dict[str, dict[str, list]] = defaultdict(lambda: {'GAINER': [], 'LOSER': []})
+    for r in rows:
+        date, stock_type = r[0], r[1]
+        by_date[date][stock_type].append(r)
+
+    # Build a fresh workbook
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "NIFTY 50 Gainers & Losers"
+
+    # Row 1: title banner (set by style_worksheet)
+    ws.cell(row=1, column=1, value="")
+
+    # Row 2: headers
+    for col_idx, header in enumerate(EXCEL_HEADERS, 1):
+        ws.cell(row=2, column=col_idx, value=header)
+
+    # Row 3+: section headers + data, one day at a time
+    current_row = 3
+    for date in sorted(by_date.keys()):
+        day_data = by_date[date]
+        fetch_dt = datetime.strptime(date, '%Y-%m-%d')
+        display_date = fetch_dt.strftime('%a, %d %b %Y')
+
+        for stock_type, arrow, label in [
+            ('GAINER', '▲', 'GAINERS'),
+            ('LOSER', '▼', 'LOSERS'),
+        ]:
+            stocks = day_data[stock_type]
+            if not stocks:
+                continue
+
+            # Section header row
+            ws.cell(row=current_row, column=1,
+                    value=f"{arrow} TOP {EXCEL_STOCKS_PER_TYPE} {label} — {display_date}")
+            current_row += 1
+
+            # Data rows — map DB row tuple to Excel columns
+            # DB row: (fetched_date, stock_type, symbol, ltp, prev_close, change_rs, change_pct,
+            #          open_price, high_price, low_price, value_cr, volume, delivery_percent,
+            #          ca_ex_date, ca_purpose)
+            for r in stocks:
+                _, _, symbol, ltp, prev_close, change_rs, change_pct, \
+                    open_p, high_p, low_p, value_cr, volume, delivery_pct, \
+                    ca_ex_date, ca_purpose = r
+
+                turnover_cr = round((value_cr or 0) / 100.0, 2)  # DB stores Lakhs → convert to Cr
+
+                ws.cell(row=current_row, column=1, value=date)
+                ws.cell(row=current_row, column=2, value=symbol)
+                ws.cell(row=current_row, column=3, value=ltp)
+                ws.cell(row=current_row, column=4, value=prev_close)
+                ws.cell(row=current_row, column=5, value=change_rs)
+                ws.cell(row=current_row, column=6, value=change_pct)
+                ws.cell(row=current_row, column=7, value=open_p)
+                ws.cell(row=current_row, column=8, value=high_p)
+                ws.cell(row=current_row, column=9, value=low_p)
+                ws.cell(row=current_row, column=10, value=turnover_cr)
+                ws.cell(row=current_row, column=11, value=volume)
+                ws.cell(row=current_row, column=12, value=delivery_pct)
+                ws.cell(row=current_row, column=13, value=ca_ex_date or '')
+                ws.cell(row=current_row, column=14, value=ca_purpose or '')
+                current_row += 1
+
+    # Apply all styling
+    style_worksheet(ws, week_start)
+
+    # Overwrite any existing file (clean regenerate)
     if excel_path.exists():
-        wb = openpyxl.load_workbook(excel_path)
-        ws = wb.active
-        for row in ws.iter_rows(min_row=2, max_row=ws.max_row, values_only=True):
-            if row[0] == date:
-                logger.info(f"Date {date} already exists in Excel, skipping duplicate...")
-                return excel_path
-    else:
-        wb = openpyxl.Workbook()
-        ws = wb.active
-        ws.title = "NIFTY 50 Gainers & Losers"
-
-        headers = [
-            'Date', 'Symbol', 'Series', 'Open', 'High', 'Low',
-            'LTP', 'Prev Price', 'Change (₹)', 'Change (%)',
-            'Turnover (₹ L)', 'Volume', 'Delivery %', 'Market Type', 'CA Ex Date', 'CA Purpose'
-        ]
-        ws.append(headers)
-
-    excel_gainers = gainers[:EXCEL_STOCKS_PER_TYPE]
-    excel_losers = losers[:EXCEL_STOCKS_PER_TYPE]
-
-    display_date = fetch_date.strftime('%a, %d %b %Y')
-
-    gainer_header_row = ws.max_row + 1
-    ws.cell(row=gainer_header_row, column=1, value=f"▲ TOP {EXCEL_STOCKS_PER_TYPE} GAINERS — {display_date}")
-    ws.merge_cells(start_row=gainer_header_row, start_column=1, end_row=gainer_header_row, end_column=16)
-
-    for stock in excel_gainers:
-        ws.append(list(clean_stock_data(stock, date).values()))
-
-    loser_header_row = ws.max_row + 1
-    ws.cell(row=loser_header_row, column=1, value=f"▼ TOP {EXCEL_STOCKS_PER_TYPE} LOSERS — {display_date}")
-    ws.merge_cells(start_row=loser_header_row, start_column=1, end_row=loser_header_row, end_column=16)
-
-    for stock in excel_losers:
-        ws.append(list(clean_stock_data(stock, date).values()))
-
-    style_worksheet(ws)
-    ws.freeze_panes = 'A2'
-
+        excel_path.unlink()
     wb.save(excel_path)
-    logger.info(f"Excel file saved: {excel_path}")
+    logger.info(f"Excel file saved: {excel_path} ({current_row - 3} rows)")
 
     return excel_path
 
@@ -464,8 +601,6 @@ def main():
         date_str = today_ist.strftime('%Y-%m-%d')
 
     try:
-        excel_path = None
-        
         logger.info(f"Fetching {len(WORKING_INDICES)} working indices from NSE...")
         
         success_count = 0
@@ -481,16 +616,15 @@ def main():
                 db_losers = losers[:DB_STOCKS_PER_TYPE]
                 save_to_database(db_gainers, db_losers, date_str, index_name)
                 success_count += 1
-                
-                # Update Excel only for FREE tier (NIFTY 50)
-                if tier == 'free' and not excel_path:
-                    excel_path = update_weekly_excel(gainers, losers, date_str)
             else:
                 logger.warning(f"No data for {index_name}")
 
         if success_count == 0:
             logger.error("No data fetched for any index")
             sys.exit(1)
+
+        # Regenerate the weekly Excel from DB (NIFTY 50 / free tier only)
+        excel_path = update_weekly_excel(date_str)
 
         logger.info(f"")
         logger.info(f"=== SUMMARY ===")
