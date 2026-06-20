@@ -312,8 +312,13 @@ EXCEL_HEADERS = [
 ]
 EXCEL_NUM_COLS = len(EXCEL_HEADERS)  # 14 (A..N)
 
-# Column widths tuned from real data (longest symbol=10, longest CA Purpose=75)
-EXCEL_COL_WIDTHS = [12, 12, 11, 11, 12, 11, 11, 11, 11, 13, 14, 11, 13, 45]
+# Column widths tuned for breathing room (content + padding so text doesn't
+# touch cell borders). Text columns get extra room; numbers are tight but airy.
+EXCEL_COL_WIDTHS = [14, 14, 12, 12, 13, 12, 12, 12, 12, 15, 16, 12, 15, 48]
+
+# Row heights — generous vertical spacing so data doesn't feel cramped.
+DATA_ROW_HEIGHT = 22      # data rows (default ~15pt is too tight)
+SECTION_ROW_HEIGHT = 26   # ▲/▼ section headers
 
 # Fonts — trader/analyst aesthetic:
 # - Data cells use Consolas (monospace) so numbers align perfectly in columns,
@@ -391,7 +396,7 @@ def style_worksheet(ws, week_start: datetime):
                 cell.font = Font(bold=True, size=11,
                                  color='1B7A1B' if is_gainer else 'CC3333',
                                  name=HEADER_FONT)
-            ws.row_dimensions[row[0].row].height = 22
+            ws.row_dimensions[row[0].row].height = SECTION_ROW_HEIGHT
             continue
 
         # Data row — zebra striping by day (flip when Date changes)
@@ -415,11 +420,16 @@ def style_worksheet(ws, week_start: datetime):
             cell.border = border
             cell.font = Font(name=DATA_FONT, size=10)
 
-            # CA Purpose (last col) — wrap text, left-align
-            if i == 13:
-                cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True)
+            # Text columns — left-aligned with indent (internal padding so text
+            # doesn't touch the left border). Numbers stay centered.
+            if i in (0, 1, 12):  # Date, Symbol, CA Ex Date
+                cell.alignment = Alignment(horizontal='left', vertical='center', indent=1)
+                continue
+            if i == 13:  # CA Purpose — wrap text, left-aligned with indent
+                cell.alignment = Alignment(horizontal='left', vertical='center', wrap_text=True, indent=1)
                 continue
 
+            # Number columns — centered (wider columns now give breathing room)
             cell.alignment = Alignment(horizontal='center', vertical='center')
 
             if cell.value is None:
@@ -441,7 +451,10 @@ def style_worksheet(ws, week_start: datetime):
             elif i == 11:  # Delivery %
                 cell.number_format = '0.00"%"'
 
-        # Data row height: leave unset for auto-fit (Excel grows for wrapped CA Purpose)
+        # Set explicit data row height for vertical breathing room.
+        # (Excel would auto-grow for wrapped CA Purpose text if needed, but
+        # setting a base height ensures non-wrapping rows aren't cramped.)
+        ws.row_dimensions[row[0].row].height = DATA_ROW_HEIGHT
 
     # --- data bars on Change (%) column (F), data rows only ---
     # Build a range string covering all data rows in column F (index 6 = 'F').
