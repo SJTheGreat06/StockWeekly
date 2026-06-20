@@ -1,0 +1,3 @@
+# Dev-only dependencies (not included in the production Docker image).
+# Install locally: venv/bin/python -m pip install -r requirements-dev.txt
+pytest>=8.0.0
